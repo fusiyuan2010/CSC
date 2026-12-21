@@ -5,6 +5,8 @@
 
 #include <Types.h>
 
+#define CSC_VERSION "3.4"
+
 // The top bit of the dictionary size distinguishes the new stream format.
 #define CSC_V2 0x80
 #define CSC_PROP_SIZE (4 + 3 + 3)

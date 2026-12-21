@@ -1,6 +1,7 @@
 #include <csc_enc.h>
 #include <csc_options.h>
 #include <csc_stdio.h>
+#include <string_view>
 #include <algorithm>
 
 static bool encode(FILE *in, FILE *out, const CSCProps &props) {
@@ -20,10 +21,16 @@ static bool encode(FILE *in, FILE *out, const CSCProps &props) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::puts("CSC " CSC_VERSION);
+        return 0;
+    }
     if (argc < 4) {
-        fprintf(stderr,
-                "Usage: %s c|d [-m1..5] [-d32k..1024m] [-fdelta0] [-fexe0] [-ftxt0] input output\n",
-                argv[0]);
+        fprintf(
+            stderr,
+            "CSC " CSC_VERSION
+            "\nUsage: %s c|d [-m1..5] [-d32k..1024m] [-fdelta0] [-fexe0] [-ftxt0] input output\n",
+            argv[0]);
         return 1;
     }
     const char *src = argv[argc - 2], *dst = argv[argc - 1];

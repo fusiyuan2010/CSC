@@ -31,7 +31,8 @@ struct Options {
 };
 
 void usage() {
-    std::cerr << "Usage: csarc <command> [options] archive [files...]\n"
+    std::cerr << "CSArc " CSC_VERSION "\n"
+                 "Usage: csarc <command> [options] archive [files...]\n"
                  "  a   Create archive    -r recurse   -f overwrite   -m1..5 level\n"
                  "                        -d32k..1024m dictionary   -p1..255 split a single file\n"
                  "  x   Extract files     -o directory\n"
@@ -398,6 +399,10 @@ int wmain(int argc, wchar_t **argv) {
 int main(int argc, char **argv) {
     vector<string> args(argv, argv + argc);
 #endif
+    if (args.size() == 2 && args[1] == "--version") {
+        std::cout << "CSArc " CSC_VERSION "\n";
+        return 0;
+    }
     try {
         auto opt = parseArgs(args);
         if (opt.command == 'a') {

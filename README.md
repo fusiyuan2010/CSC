@@ -1,11 +1,12 @@
-# CSC and CSArc
+# CSC and CSArc 3.4
 
 CSC is a lossless LZ77 compressor with a range coder. CSArc adds file names,
 directories, parallel workers, and a compressed index with per-fragment Adler-32
 checksums.
 
-**Format change** — This branch writes version 2 archives and raw streams.
-Keep the old executable to unpack files made with earlier versions.
+CSC 3.4 writes version 2 archives and raw streams. Keep the 3.3 executable
+to unpack files created with 3.3. Run any of the three tools with `--version`
+to check the software version.
 
 ## Build and check
 
