@@ -10,29 +10,84 @@
 #include <stdio.h>
 #include <string.h>
 
-class CSCDecoder {
-    template <class T>
-#ifdef __GNUC__
-    __attribute__((always_inline))
+#if defined(__GNUC__)
+#define CSC_INLINE inline __attribute__((always_inline))
+#define CSC_COLD __attribute__((cold))
+#else
+#define CSC_INLINE inline
+#define CSC_COLD
 #endif
-    uint32_t decodeBit(T &prob, unsigned shift = 5) {
+
+class CSCDecoder {
+    static unsigned split(uint32_t &range, uint32_t &code, uint32_t prob) {
+        uint32_t bound = (range >> 12) * prob;
+        bool bit = code < bound;
+        range = bit ? bound : range - bound;
+        code = bit ? code : code - bound;
+        return bit;
+    }
+
+    static uint32_t adapt(uint32_t prob, unsigned bit, unsigned shift) {
+        return prob - (prob >> shift) + (bit ? (4095u >> shift) : 0);
+    }
+
+    CSC_COLD void refillRange() {
+        outsize_ += rc_size_;
+        if (io_->ReadRCData(rc_buf_, rc_bufsize_) < 0)
+            throw (int)READ_ERROR;
+        rc_size_ = 0;
+    }
+
+    template <class T> unsigned decodeBit(T &prob, unsigned shift = 5) {
         if (rc_range_ < (1u << 24)) {
-            if (rc_size_ == rc_bufsize_) {
-                outsize_ += rc_size_;
-                if (io_->ReadRCData(rc_buf_, rc_bufsize_) < 0)
-                    throw (int)READ_ERROR;
-                rc_size_ = 0;
-            }
+            if (rc_size_ == rc_bufsize_)
+                refillRange();
             rc_range_ <<= 8;
             rc_code_ = (rc_code_ << 8) | rc_buf_[rc_size_++];
         }
-
-        uint32_t bound = (rc_range_ >> 12) * prob;
-        bool bit = rc_code_ < bound;
-        rc_range_ = bit ? bound : rc_range_ - bound;
-        rc_code_ -= bit ? 0 : bound;
-        prob = prob - (prob >> shift) + (bit ? (4095u >> shift) : 0);
+        unsigned bit = split(rc_range_, rc_code_, prob);
+        prob = adapt(prob, bit, shift);
         return bit;
+    }
+
+    template <class T> CSC_COLD unsigned treeTail(T *probs, unsigned bits, unsigned shift) {
+        unsigned node = 1;
+        for (unsigned i = 0; i < bits; ++i)
+            node = node * 2 + decodeBit(probs[node], shift);
+        return node - (1u << bits);
+    }
+
+    template <unsigned Bits, class T> CSC_INLINE unsigned decodeTree(T *probs, unsigned shift = 5) {
+        // Each bit consumes at most one byte. Only the tail can cross a block.
+        if (rc_bufsize_ - rc_size_ < Bits)
+            return treeTail(probs, Bits, shift);
+
+        unsigned node = 1;
+        uint32_t range = rc_range_, code = rc_code_;
+        // Volatile reads keep Clang from delaying the byte and child loads
+        // until it knows which one the current bit needs.
+        const volatile uint8_t *next = rc_buf_ + rc_size_;
+        unsigned prob = probs[1];
+        for (unsigned i = 0; i < Bits; ++i) {
+            unsigned byte = *next;
+            bool normalize = range < (1u << 24);
+            range = normalize ? range << 8 : range;
+            code = normalize ? (code << 8) | byte : code;
+            next += normalize;
+
+            unsigned bit = split(range, code, prob);
+            probs[node] = adapt(prob, bit, shift);
+            if (i + 1 < Bits) {
+                const volatile T *children = probs + node * 2;
+                unsigned left = children[0], right = children[1];
+                prob = bit ? right : left;
+            }
+            node = node * 2 + bit;
+        }
+        rc_range_ = range;
+        rc_code_ = code;
+        rc_size_ = next - rc_buf_;
+        return node - (1u << Bits);
     }
 
     bool startBlock() {
@@ -47,6 +102,24 @@ class CSCDecoder {
     }
 
     uint32_t directBits(uint32_t len) {
+        if (bc_curbits_ < len) {
+            if (bc_bufsize_ - bc_size_ < 4) {
+                fillBits(len);
+            } else {
+                // Peek at a word but consume only the bytes needed before a raw block.
+                const uint8_t *p = bc_buf_ + bc_size_;
+                uint32_t word = (uint32_t(p[0]) << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
+                unsigned bits = (len - bc_curbits_ + 7) & ~7u;
+                bc_curval_ = (bc_curval_ << bits) | (word >> (32 - bits));
+                bc_curbits_ += bits;
+                bc_size_ += bits / 8;
+            }
+        }
+        bc_curbits_ -= len;
+        return (bc_curval_ >> bc_curbits_) & ((1u << len) - 1);
+    }
+
+    CSC_COLD void fillBits(uint32_t len) {
         while (bc_curbits_ < len) {
             if (bc_size_ == bc_bufsize_) {
                 outsize_ += bc_size_;
@@ -57,8 +130,6 @@ class CSCDecoder {
             bc_curval_ = (bc_curval_ << 8) | bc_buf_[bc_size_++];
             bc_curbits_ += 8;
         }
-        bc_curbits_ -= len;
-        return (bc_curval_ >> bc_curbits_) & ((1u << len) - 1);
     }
 
     uint32_t decode_int() {
@@ -89,15 +160,13 @@ class CSCDecoder {
     }
 
     int decode_rle(uint8_t *dst, uint32_t *size, uint32_t max_bsize) {
-        uint32_t c, flag, len, i;
         uint32_t sCtx = 0;
-        uint32_t *p = NULL;
 
         if (p_delta_ == NULL) {
             p_delta_ = (uint32_t *)alloc_->Alloc(alloc_, 256 * 256 * sizeof(uint32_t));
             if (!p_delta_)
                 return MEMORY_ERROR;
-            for (i = 0; i < 256 * 256; i++)
+            for (uint32_t i = 0; i < 256 * 256; i++)
                 p_delta_[i] = 2048;
         }
 
@@ -106,19 +175,12 @@ class CSCDecoder {
             return -1;
         }
 
-        for (i = 0; i < *size;) {
-            flag = decodeBit(p_rle_flag_);
-            c = 1;
-            if (flag == 0) {
-                p = &p_delta_[sCtx * 256];
-                do {
-                    c = c * 2 + decodeBit(p[c]);
-                } while (c < 0x100);
-                dst[i] = c & 0xFF;
-                sCtx = dst[i];
-                i++;
+        for (uint32_t i = 0; i < *size;) {
+            if (!decodeBit(p_rle_flag_)) {
+                sCtx = decodeTree<8>(p_delta_ + sCtx * 256);
+                dst[i++] = sCtx;
             } else {
-                len = decode_matchlen_2() + 11;
+                uint32_t len = decodeMatchLength() + 11;
                 if (i == 0) {
                     // invalid compression stream
                     return -1;
@@ -134,89 +196,61 @@ class CSCDecoder {
         return 0;
     }
 
-    uint32_t decode_literal() {
-        uint32_t i = 1;
-        auto *p = &p_lit_[(literalContext(wnd_, wnd_curpos_) & (mode_.contexts - 1)) * 256];
-        do {
-            i = i * 2 + decodeBit(p[i], mode_.literalShift);
-        } while (i < 0x100);
-
-        ctx_ = i & 0xFF;
-        state_ = (state_ * 4 + 0) & 0x3F;
+    CSC_INLINE uint32_t decodeLiteral() {
+        unsigned ctx = literalContext(wnd_, wnd_curpos_) & (mode_.contexts - 1);
+        ctx_ = decodeTree<8>(p_lit_ + ctx * 256, mode_.literalShift);
+        state_ = (state_ * 4) & 0x3F;
 
         return ctx_;
     }
 
-    int decode_literals(uint8_t *dst, uint32_t *size, uint32_t max_bsize) {
+    int decodeLiterals(uint8_t *dst, uint32_t *size, uint32_t max_bsize) {
         *size = decode_int();
         if (*size > max_bsize) {
             return -1;
         }
 
         for (uint32_t i = 0; i < *size; i++) {
-            uint32_t c = 1;
-            auto *p = &p_lit_[ctx_ * 256];
-            do {
-                c = c * 2 + decodeBit(p[c], mode_.literalShift);
-            } while (c < 0x100);
-            ctx_ = c & 0xFF;
+            ctx_ = decodeTree<8>(p_lit_ + ctx_ * 256, mode_.literalShift);
             dst[i] = ctx_;
         }
         return 0;
     }
 
-    uint32_t decode_matchlen_1() {
-        uint32_t lenbase;
-        uint32_t *p;
-        if (!decodeBit(p_matchlen_slot_[0])) {
-            p = p_matchlen_extra1_;
-            lenbase = 0;
-        } else {
-            if (!decodeBit(p_matchlen_slot_[1])) {
-                p = p_matchlen_extra2_;
-                lenbase = 8;
-            } else {
-                p = p_matchlen_extra3_;
-                lenbase = 16;
-            }
-        }
-
-        uint32_t i = 1;
-        if (lenbase == 16) { // decode 7 bits
-            do {
-                i = i * 2 + decodeBit(p[i]);
-            } while (i < 0x80);
-            return lenbase + (i & 0x7F);
-        } else { // decode 3 bits
-            do {
-                i = i * 2 + decodeBit(p[i]);
-            } while (i < 0x08);
-            return lenbase + (i & 0x07);
-        }
+    CSC_INLINE uint32_t decodeLength() {
+        if (!decodeBit(p_matchlen_slot_[0]))
+            return decodeTree<3>(p_matchlen_extra1_);
+        if (!decodeBit(p_matchlen_slot_[1]))
+            return 8 + decodeTree<3>(p_matchlen_extra2_);
+        return 16 + decodeTree<7>(p_matchlen_extra3_);
     }
 
-    uint32_t decode_matchlen_2() {
-        uint32_t len = decode_matchlen_1();
-        if (len == 143) {
-            while (!decodeBit(p_longlen_)) {
-                if (len > (1u << 24))
-                    throw (int)DECODE_ERROR;
-                len += 143;
-            }
-            return len + decode_matchlen_1();
-        } else
-            return len;
+    uint32_t decodeLongLength() {
+        uint32_t len = 143;
+        while (!decodeBit(p_longlen_)) {
+            if (len > (1u << 24))
+                throw (int)DECODE_ERROR;
+            len += 143;
+        }
+        return len + decodeLength();
     }
 
-    void decode_match(uint32_t &dist, uint32_t &len) {
-        len = decode_matchlen_2();
+    CSC_INLINE uint32_t decodeMatchLength() {
+        uint32_t len = decodeLength();
+        return len == 143 ? decodeLongLength() : len;
+    }
+
+    CSC_INLINE void decodeMatch(uint32_t &dist, uint32_t &len) {
+        len = decodeMatchLength();
         auto [pdist_pos, sbits] = distanceTree(len);
         uint32_t *p = p_dist_ + pdist_pos;
-        uint32_t slot, i = 1;
-        do {
-            i = i * 2 + decodeBit(p[i]);
-        } while (i < (1u << sbits));
-        slot = i & ((1 << sbits) - 1);
+        uint32_t slot;
+        if (sbits == 5)
+            slot = decodeTree<5>(p);
+        else if (sbits == 4)
+            slot = decodeTree<4>(p);
+        else
+            slot = decodeTree<3>(p);
         if (slot <= 2)
             dist = slot;
         else {
@@ -240,13 +274,11 @@ class CSCDecoder {
 
     void set_lit_ctx(uint32_t c) { ctx_ = c; }
 
-    void decode_repdist_match(uint32_t &rep_idx, uint32_t &match_len) {
-        uint32_t i = 1;
-        do {
-            i = i * 2 + decodeBit(p_repdist_[state_ * 3 + i - 1]);
-        } while (i < 0x4);
-        rep_idx = i & 0x3;
-        match_len = decode_matchlen_2();
+    CSC_INLINE void decodeRepeat(uint32_t &rep_idx, uint32_t &match_len) {
+        auto *p = p_repdist_ + state_ * 3;
+        unsigned high = decodeBit(p[0]);
+        rep_idx = 2 * high + decodeBit(p[1 + high]);
+        match_len = decodeMatchLength();
         state_ = (state_ * 4 + 3) & 0x3F;
     }
 
@@ -375,12 +407,12 @@ int CSCDecoder::lz_decode(uint8_t *dst, uint32_t *size, uint32_t limit) {
         if (!decodeBit(flags[0])) {
             if (i == limit)
                 throw (int)DECODE_ERROR;
-            wnd_[wnd_curpos_++] = decode_literal();
+            wnd_[wnd_curpos_++] = decodeLiteral();
             ++i;
         } else {
             uint32_t dist, len;
             if (decodeBit(flags[1])) {
-                decode_match(dist, len);
+                decodeMatch(dist, len);
                 if (!len && dist == 64)
                     break;
                 ++dist;
@@ -391,7 +423,7 @@ int CSCDecoder::lz_decode(uint8_t *dst, uint32_t *size, uint32_t limit) {
                 rep_dist_[0] = dist;
             } else {
                 uint32_t index;
-                decode_repdist_match(index, len);
+                decodeRepeat(index, len);
                 len += 2;
                 dist = rep_dist_[index];
                 for (uint32_t j = index; j > 0; --j)
@@ -476,7 +508,7 @@ int CSCDecoder::Decompress(uint8_t *dst, uint32_t *size, uint32_t max_bsize) {
         lz_copy2dict(dst, *size);
         break;
     case DT_ENTROPY:
-        ret = decode_literals(dst, size, max_bsize);
+        ret = decodeLiterals(dst, size, max_bsize);
         if (ret < 0) {
             return ret;
         }
