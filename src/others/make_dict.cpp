@@ -1,77 +1,40 @@
-#include <cstdio>
-#include <unordered_map>
-#include <stdint.h>
-#include <vector>
-#include <string>
 #include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
+int main(int argc, char **argv) {
+    if (argc != 2)
+        return 1;
+    std::ifstream input(argv[1], std::ios::binary);
+    if (!input)
+        return 1;
 
-using namespace std;
-
-
-#define BSIZE 10000000
-int main(int argc, char *argv[])
-{
-    if (argc < 2) return 1;
-
-    FILE *f = fopen(argv[1], "rb");
-    if (f == NULL) return 1;
-
-
-    unordered_map<string, uint32_t> m;
-#define LC(x) (x >= 'a' && x <= 'z')
-
-    uint8_t *buf = new uint8_t[BSIZE + 3];
-    for(size_t p = 0;;) {
-        size_t n = fread(buf, 1, BSIZE, f);
-        for(size_t i = 0; i < n; i++) {
-            if (LC(buf[i]) && LC(buf[i + 1])) {
-                string key;
-                key.append(1, buf[i]);
-                key.append(1, buf[i + 1]);
-            }
-            if (LC(buf[i]) && LC(buf[i + 1]) && LC(buf[i + 2])) {
-                string key;
-                key.append(1, buf[i]);
-                key.append(1, buf[i + 1]);
-                key.append(1, buf[i + 2]);
-                m[key] += 1;
-            }
-            if (LC(buf[i]) && LC(buf[i + 1]) 
-                    && LC(buf[i + 2]) && LC(buf[i + 3])) {
-                string key;
-                key.append(1, buf[i]);
-                key.append(1, buf[i + 1]);
-                key.append(1, buf[i + 2]);
-                key.append(1, buf[i + 3]);
-                m[key] += 1;
-            }
+    std::unordered_map<std::string, size_t> counts;
+    std::string window;
+    char ch;
+    while (input.get(ch)) {
+        if (ch < 'a' || ch > 'z') {
+            window.clear();
+            continue;
         }
-        if (n < BSIZE)
-            break;
-        p += n;
-        fprintf(stderr, "\r%u\t\t", p);
+        if (window.size() == 4)
+            window.erase(0, 1);
+        window += ch;
+        for (size_t n = 2; n <= window.size(); ++n)
+            ++counts[window.substr(window.size() - n)];
     }
-    fclose(f);
-    delete[] buf;
 
-   fprintf(stderr, "\n%u keys got\n", m.size());
-   vector<pair<string, uint32_t>> sorted;
-   for(const auto &i : m) 
-       sorted.push_back(i);
-
-   sort(sorted.begin(), sorted.end(), [&](const auto& a, const auto& b) { return a.second > b.second; });
-   for(int i = 0; i < 256; i++)
-       printf("%3d: %6s\t\t%u\n", i, sorted[i].first.c_str(), sorted[i].second);
-
-   printf("\n\n");
-   for(int i = 1; i < 123; i++) {
-       if ((i - 1) % 6 == 0) printf("\n");
-       printf("\"%s\",   ", sorted[i - 1].first.c_str());
-   }
-
-   return 0;
+    std::vector<std::pair<std::string, size_t>> words(counts.begin(), counts.end());
+    std::sort(words.begin(), words.end(), [](const auto &a, const auto &b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    for (size_t i = 0; i < words.size() && i < 256; ++i)
+        printf("%3zu: %6s\t\t%zu\n", i, words[i].first.c_str(), words[i].second);
+    for (size_t i = 0; i < words.size() && i < 122; ++i)
+        printf("%s\"%s\", ", i % 6 ? "" : "\n", words[i].first.c_str());
+    puts("");
+    return input.bad() ? 1 : 0;
 }
-
-
-

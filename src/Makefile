@@ -1,40 +1,54 @@
-#!/bin/sh
+OPT ?= -O3
+CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Wimplicit-fallthrough -fPIC $(OPT) $(DEBUG) $(TEST)
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -Ilibcsc -Iarchiver
+CLANG_FORMAT ?= $(if $(filter Darwin,$(shell uname)),xcrun clang-format,clang-format)
 
-OPT=-O4
-#OPT=-Os
-#DEBUG=-g -DDEBUG #-fsanitize=undefined #-D_HAVE_PROFILER_
+DEC_OBJS = libcsc/csc_dec.o libcsc/csc_memio.o libcsc/csc_filters.o libcsc/csc_default_alloc.o
+LIB_OBJS = $(DEC_OBJS) libcsc/csc_analyzer.o libcsc/csc_encoder_main.o libcsc/csc_coder.o \
+           libcsc/csc_lz.o libcsc/csc_enc.o libcsc/csc_model.o libcsc/csc_profiler.o libcsc/csc_mf.o
+ARC_OBJS = archiver/csarc.o archiver/csa_indexpack.o archiver/csa_worker.o archiver/csa_file.o \
+           archiver/csa_adler32.o archiver/csa_common.o archiver/csa_progress.o
+SOURCES = $(wildcard archiver/*.cpp libcsc/*.cpp others/*.cpp tests/*.cpp)
+HEADERS = $(wildcard archiver/*.h libcsc/*.h)
 
-CFLAGS=-Wall -Wno-format -fPIC $(OPT) $(DEBUG) $(TEST) -D_7Z_TYPES_
+all: libcsc.a csc decomp csarc
 
-CC=g++
-INCLUDE_PATH = -I ./libcsc/ -I ./archiver/
+csc: libcsc/csc.o libcsc.a
+	$(CXX) $(CXXFLAGS) -o $@ $^
 
-LIBCSCOBJS=$(addprefix libcsc/, csc_analyzer.o csc_encoder_main.o csc_coder.o csc_filters.o csc_lz.o csc_memio.o csc_enc.o csc_dec.o csc_model.o csc_profiler.o csc_mf.o csc_default_alloc.o)
+decomp: libcsc/decomp.o $(DEC_OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^
 
-LIBCSCDECOBJS=$(addprefix libcsc/, csc_dec.o csc_memio.o csc_filters.o csc_default_alloc.o)
+csarc: $(ARC_OBJS) libcsc.a
+	$(CXX) $(CXXFLAGS) -o $@ $^ -pthread
 
-CSARCOBJS=$(addprefix archiver/, csa_indexpack.o csa_worker.o csa_file.o csa_adler32.o csa_common.o csa_progress.o)
-
-LIBOUTPUT=libcsc.a
-
-all: $(LIBOUTPUT) csc decomp csarc
-
-csc: ./libcsc/csc.cpp $(LIBOUTPUT)
-	$(CC) $(INCLUDE_PATH) $(CFLAGS) -o $@ $^
-
-decomp: ./libcsc/decomp.cpp $(LIBCSCDECOBJS)
-	$(CC) $(INCLUDE_PATH) $(CFLAGS) -o $@ $^
-
-csarc: ./archiver/csarc.cpp $(CSARCOBJS) $(LIBOUTPUT)
-	$(CC) $(INCLUDE_PATH) $(CFLAGS) -o $@ $^ -pthread
-
-$(LIBOUTPUT): $(LIBCSCOBJS)
-	ar rvs $@ $^
+libcsc.a: $(LIB_OBJS)
+	$(AR) rcs $@ $^
 
 %.o: %.cpp
-	$(CC) $(INCLUDE_PATH) -c $(CFLAGS) -o $@ $^
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
 clean:
-	rm -f $(CSARCOBJS) $(LIBCSCDECOBJS) $(LIBOUTPUT) $(LIBCSCOBJS) csc decomp csarc
+	rm -f archiver/*.o archiver/*.d libcsc/*.o libcsc/*.d libcsc.a csc decomp csarc tests/blocks
 
-rebuild: clean all
+tests/blocks: tests/blocks.cpp libcsc.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -UNDEBUG -o $@ $^
+
+test: all tests/blocks
+	./tests/blocks
+	./test.sh
+
+format:
+	$(CLANG_FORMAT) -i $(SOURCES) $(HEADERS)
+
+lint:
+	$(CLANG_FORMAT) --dry-run --Werror $(SOURCES) $(HEADERS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Werror -fsyntax-only $(SOURCES)
+	sh -n test.sh
+	python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("bench.py").read_text())'
+
+rebuild: clean
+	$(MAKE) all
+
+-include $(wildcard archiver/*.d libcsc/*.d)
+.PHONY: all clean rebuild test format lint

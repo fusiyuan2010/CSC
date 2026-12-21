@@ -27,3 +27,10 @@
 *.i*86
 *.x86_64
 *.hex
+
+/src/csc
+/src/csarc
+/src/decomp
+/src/**/*.d
+/benchmarks/enwik8
+/src/tests/blocks

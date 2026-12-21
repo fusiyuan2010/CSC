@@ -1,90 +1,58 @@
-#ifndef _CSA_TYPEDEF_
-#define _CSA_TYPEDEF_
-#include <vector>
+#pragma once
+
+#include <cstdint>
 #include <map>
 #include <string>
-#include <stdint.h>
+#include <vector>
 
-using std::vector;
 using std::map;
 using std::string;
+using std::vector;
 
-// Index in memory
 struct FileEntry {
-  int64_t edate;         // date of external file, 0=not found
-  int64_t esize;         // size of external file
-  int64_t eattr;         // external file attributes ('u' or 'w' in low byte)
-  char ext[4];
-  struct Frag{
-      uint32_t bid;
-      uint32_t checksum;
-      uint64_t posblock;
-      uint64_t size;
-      uint64_t posfile;
-  };
-  vector<Frag> frags;
+    int64_t edate = 0;
+    int64_t esize = 0;
+    int64_t eattr = 0;
+    string ext;
+    struct Frag {
+        uint32_t bid;
+        uint32_t checksum;
+        uint64_t posblock;
+        uint64_t size;
+        uint64_t posfile;
+    };
+    vector<Frag> frags;
 };
 
-typedef map<string, FileEntry> FileIndex;
-typedef FileIndex::iterator IterFileEntry;
+using FileIndex = map<string, FileEntry>;
+using IterFileEntry = FileIndex::iterator;
 
-
-// For raw files I/O
 struct FileBlock {
     string filename;
-    uint32_t checksum;
     uint64_t off;
     uint64_t size;
     uint64_t posblock;
-    // used only when decompression
-    IterFileEntry it;
+    uint32_t checksum;
 };
 
-
-// For archiver I/O
 struct ArchiveBlocks {
     struct Block {
         uint64_t off;
         uint64_t size;
     };
-    string filename;
     vector<Block> blocks;
 };
 
-typedef map<uint64_t, ArchiveBlocks> ABIndex;
-typedef ABIndex::iterator IterAB;
+using ABIndex = map<uint64_t, ArchiveBlocks>;
 
 struct MainTask {
-    uint64_t total_size; 
+    uint64_t total_size = 0;
+    uint32_t ab_id = 0;
     vector<FileBlock> filelist;
-    uint32_t ab_id;
-    bool finished;
 
-    MainTask() 
-        : total_size(0),
-    finished(false) {}
-
-    void push_back(const string& filename, uint64_t off, uint64_t size, uint64_t posblock, uint32_t checksum, 
-            IterFileEntry it = IterFileEntry()) {
-        FileBlock b;
-        b.filename = filename;
-        b.off = off;
-        b.size = size;
-        b.posblock = posblock;
-        b.it = it;
-        b.checksum = checksum;
-        filelist.push_back(b);
+    void add(const string &name, uint64_t off, uint64_t size, uint64_t pos = 0,
+             uint32_t checksum = 0) {
+        filelist.push_back({name, off, size, pos, checksum});
         total_size += size;
     }
-
-    void clear() {
-        filelist.clear();
-        total_size = 0;
-    }
 };
-
-
-
-#endif
-
-
